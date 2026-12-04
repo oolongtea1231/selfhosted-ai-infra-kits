@@ -21,7 +21,13 @@ docker compose up -d
 docker compose ps
 ```
 
-Verify local health before exposing through Nginx:
+Verify local health and automated PostgreSQL backup end-to-end before exposing through Nginx:
+
+```bash
+./scripts/verify_stack.sh
+```
+
+Or check the health endpoint directly:
 
 ```bash
 curl -sS -I http://127.0.0.1:5678/healthz

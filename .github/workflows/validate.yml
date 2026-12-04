@@ -1,0 +1,134 @@
+name: Infrastructure CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  validate:
+    name: Compose, ShellCheck, Nginx & Security Gates
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify Unix LF line endings on shell scripts & no committed secrets
+        run: |
+          set -euo pipefail
+          # Reject any committed real .env or private key files
+          BAD_FILES="$(find . -maxdepth 4 \( -name '.env' -o -name '*.pem' -o -name '*.key' -o -name '*.sql.gz' \) -not -path './.git/*')"
+          if [[ -n "${BAD_FILES}" ]]; then
+            echo "ERROR: Forbidden secret/backup files found in repo:"
+            echo "${BAD_FILES}"
+            exit 1
+          fi
+          # Reject CRLF in shell scripts
+          while IFS= read -r -d '' script; do
+            if grep -q $'\r' "${script}"; then
+              echo "ERROR: CRLF detected in ${script}"
+              exit 1
+            fi
+          done < <(find . -type f -name '*.sh' -print0)
+          echo "PASS: Secret & LF checks clean."
+
+      - name: Validate Shell Scripts (bash -n + ShellCheck)
+        run: |
+          set -euo pipefail
+          while IFS= read -r -d '' script; do
+            echo "Checking ${script}..."
+            bash -n "${script}"
+            shellcheck --severity=warning "${script}"
+          done < <(find . -type f -name '*.sh' -print0)
+          echo "PASS: All shell scripts passed bash -n and ShellCheck."
+
+      - name: Validate n8n Docker Compose & Assert Localhost-Only Port Exposure
+        run: |
+          set -euo pipefail
+          docker compose \
+            -f n8n-prod-postgres-nginx/docker-compose.yml \
+            --env-file n8n-prod-postgres-nginx/.env.example \
+            config --format json > /tmp/n8n-resolved.json
+
+          python3 - <<'PY'
+          import json
+          cfg = json.load(open("/tmp/n8n-resolved.json", encoding="utf-8"))
+          services = cfg["services"]
+          assert set(services.keys()) == {"postgres", "redis", "n8n", "n8n-worker"}
+          for internal_svc in ("postgres", "redis", "n8n-worker"):
+              ports = services[internal_svc].get("ports") or []
+              assert len(ports) == 0, f"{internal_svc} must not publish host ports: {ports}"
+          n8n_ports = services["n8n"].get("ports") or []
+          assert len(n8n_ports) == 1, f"Expected 1 localhost port on n8n: {n8n_ports}"
+          assert n8n_ports[0].get("host_ip") == "127.0.0.1", f"n8n must bind 127.0.0.1 only: {n8n_ports}"
+          print("PASS: n8n compose schema and localhost-only port security assertions passed.")
+          PY
+
+      - name: Validate Dify Hardening Override & Assert Internal DB/Redis/Weaviate Port Removal
+        run: |
+          set -euo pipefail
+          cat > /tmp/dify-base-stub.yml <<'YAML'
+          services:
+            api:
+              image: langgenius/dify-api:latest
+            worker:
+              image: langgenius/dify-api:latest
+            web:
+              image: langgenius/dify-web:latest
+            db:
+              image: postgres:15-alpine
+              ports:
+                - "5432:5432"
+            redis:
+              image: redis:6-alpine
+              ports:
+                - "6379:6379"
+            weaviate:
+              image: semitechnologies/weaviate:latest
+              ports:
+                - "8080:8080"
+            sandbox:
+              image: langgenius/dify-sandbox:latest
+            nginx:
+              image: nginx:latest
+              ports:
+                - "80:80"
+          YAML
+
+          docker compose \
+            -f /tmp/dify-base-stub.yml \
+            -f dify-vps-hardened/docker-compose.override.yml \
+            config --format json > /tmp/dify-resolved.json
+
+          python3 - <<'PY'
+          import json
+          cfg = json.load(open("/tmp/dify-resolved.json", encoding="utf-8"))
+          services = cfg["services"]
+          for internal_svc in ("db", "redis", "weaviate"):
+              ports = services[internal_svc].get("ports") or []
+              assert len(ports) == 0, f"{internal_svc} ports were not stripped: {ports}"
+          nginx_ports = services["nginx"].get("ports") or []
+          assert len(nginx_ports) == 1 and nginx_ports[0].get("host_ip") == "127.0.0.1", (
+              f"Dify nginx must bind strictly to 127.0.0.1: {nginx_ports}"
+          )
+          print("PASS: Dify override merge and security port-stripping assertions passed.")
+          PY
+
+      - name: Validate Nginx Reverse Proxy Config (nginx -t)
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "${PWD}/n8n-prod-postgres-nginx/nginx/n8n.conf:/etc/nginx/conf.d/n8n.conf:ro" \
+            nginx:1.27-alpine \
+            sh -ec '
+              apk add --no-cache openssl >/dev/null 2>&1
+              mkdir -p /etc/letsencrypt/live/n8n.example.com
+              openssl req -x509 -nodes -days 1 -newkey rsa:2048 \
+                -keyout /etc/letsencrypt/live/n8n.example.com/privkey.pem \
+                -out /etc/letsencrypt/live/n8n.example.com/fullchain.pem \
+                -subj "/CN=n8n.example.com" >/dev/null 2>&1
+              nginx -t
+            '
+          echo "PASS: Nginx reverse proxy configuration passed nginx -t."

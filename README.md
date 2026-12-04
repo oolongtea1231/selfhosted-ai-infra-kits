@@ -1,5 +1,8 @@
 # Self-Hosted AI Infrastructure Kits (n8n · Dify · Coolify)
 
+[![Infrastructure CI](https://github.com/oolongtea1231/selfhosted-ai-infra-kits/actions/workflows/validate.yml/badge.svg)](https://github.com/oolongtea1231/selfhosted-ai-infra-kits/actions/workflows/validate.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 Production-minded, security-hardened Docker & Linux deployment templates for self-hosting **n8n**, **Dify**, and **Coolify** on standard Linux VPS providers (Hetzner, DigitalOcean, Vultr, AWS Lightsail/EC2).
 
 Built from real systems & security implementation practices: **localhost-bound databases, persistent volumes, automated backups, reverse-proxy WebSocket support, log rotation, and repeatable handover runbooks.**
