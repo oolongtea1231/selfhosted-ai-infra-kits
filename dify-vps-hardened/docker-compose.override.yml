@@ -1,0 +1,78 @@
+# Hardening & OOM-Protection Override for Self-Hosted Dify
+# Place alongside official dify/docker/docker-compose.yaml and launch via:
+#   docker compose -f docker-compose.yaml -f docker-compose.override.yml up -d
+#
+# Tune memory limits to match your VPS RAM tier (example tuned for an 8 GB RAM node).
+
+x-logging: &bounded-log
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "3"
+
+services:
+  api:
+    logging: *bounded-log
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+
+  worker:
+    logging: *bounded-log
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+
+  web:
+    logging: *bounded-log
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  db:
+    logging: *bounded-log
+    # Keep PostgreSQL internal-only; never publish 5432 on 0.0.0.0
+    ports: !reset []
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+
+  redis:
+    logging: *bounded-log
+    ports: !reset []
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+
+  weaviate:
+    logging: *bounded-log
+    ports: !reset []
+    environment:
+      - LIMIT_RESOURCES=true
+      - GOMEMLIMIT=1200MiB
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+
+  sandbox:
+    logging: *bounded-log
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  nginx:
+    logging: *bounded-log
+    # Bind to localhost when terminating TLS with a host reverse proxy (Nginx/Caddy/Traefik)
+    ports: !override
+      - "127.0.0.1:8080:80"
+    deploy:
+      resources:
+        limits:
+          memory: 256M
