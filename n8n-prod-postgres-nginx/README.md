@@ -33,6 +33,13 @@ Or check the health endpoint directly:
 curl -sS -I http://127.0.0.1:5678/healthz
 ```
 
+## Included Runnable Ops Workflow
+
+Import [`workflows/selfhosted-health-monitor.json`](workflows/selfhosted-health-monitor.json) inside the n8n UI (**`...` → Import from File**) to test Queue Mode execution end-to-end with zero external API keys:
+
+- Probes HTTP health endpoints across the internal Docker network (`http://n8n:5678/healthz` + configurable secondary check);
+- Normalizes telemetry (`status_code`, `severity`, UTC timestamp) and routes healthy heartbeats vs. a Slack/Telegram/Discord-ready incident alert payload.
+
 ## Safe SQLite → PostgreSQL Migration Checklist
 
 1. **Take a VPS snapshot** and copy the existing `.n8n` data directory off-host.

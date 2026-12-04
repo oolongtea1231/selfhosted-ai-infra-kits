@@ -132,3 +132,25 @@ jobs:
               nginx -t
             '
           echo "PASS: Nginx reverse proxy configuration passed nginx -t."
+
+      - name: Validate Bundled n8n Workflow JSON Templates
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib
+          files = sorted(pathlib.Path("n8n-prod-postgres-nginx/workflows").glob("*.json"))
+          assert files, "Expected at least 1 workflow JSON under n8n-prod-postgres-nginx/workflows/"
+          for wf_path in files:
+              wf = json.loads(wf_path.read_text(encoding="utf-8"))
+              assert wf.get("name"), f"{wf_path}: missing workflow name"
+              nodes = wf.get("nodes") or []
+              conns = wf.get("connections") or {}
+              assert len(nodes) >= 3, f"{wf_path}: expected >=3 nodes"
+              node_names = {n["name"] for n in nodes}
+              for src, targets in conns.items():
+                  assert src in node_names, f"{wf_path}: unknown connection source {src}"
+                  for branch in (targets.get("main") or []):
+                      for edge in branch:
+                          assert edge["node"] in node_names, f"{wf_path}: unknown target {edge['node']}"
+              print(f"PASS: {wf_path} valid ({len(nodes)} nodes, {len(conns)} wired outputs).")
+          PY

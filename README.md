@@ -34,6 +34,17 @@ Every configuration in this repository follows five non-negotiable rules:
 4. **Zero Hardcoded Secrets**: All credentials live exclusively in git-ignored `.env` files generated with `openssl rand`.
 5. **Clean Handover**: Every deployment ships with exact restart, upgrade, and credential-rotation commands so your team keeps 100% ownership.
 
+## Verified Live Smoke Test (`n8n-prod-postgres-nginx`)
+
+End-to-end validation executed locally on Docker Engine 29 / Docker Compose v5 (`postgres:16-alpine` + `redis:7-alpine` + `n8n` main & worker queue mode) alongside the bundled zero-secret workflow [`workflows/selfhosted-health-monitor.json`](n8n-prod-postgres-nginx/workflows/selfhosted-health-monitor.json):
+
+- **Healthy 4-container stack with `127.0.0.1`-only host exposure** (PostgreSQL & Redis stay strictly on the internal Docker bridge network):
+  ![n8n healthy stack](docs/images/01-n8n-healthy-stack.png)
+- **Automated `/healthz` HTTP `200 OK` + verified `pg_dump` / `gzip -t` backup smoke test (`./scripts/verify_stack.sh`)**:
+  ![n8n verified backup](docs/images/02-n8n-verified-backup.png)
+- **Live Queue-Mode workflow execution** (`Self-Hosted Ops: Health Check & Incident Router` — probing, normalizing telemetry, and routing cleanly with zero external API keys):
+  ![n8n workflow executed](docs/images/03-n8n-editor-ready.png)
+
 ## Disclaimer & Usage
 
 - All domains (`n8n.example.com`), IPs, and environment variables in this repository are **synthetic placeholders**.

@@ -1,0 +1,248 @@
+{
+  "name": "Self-Hosted Ops: Health Check & Incident Router",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Self-Hosted Ops: Endpoint Health Check & Incident Router\nExecutes cleanly in **Queue Mode** (`n8n` + `n8n-worker` + `Redis` + `PostgreSQL 16`) with **zero hardcoded secrets**.\n\n1. Probes internal/external HTTP health endpoints with timeout + retry\n2. Normalizes telemetry (`status_code`, `severity`, UTC timestamp)\n3. Splits healthy heartbeats vs. ready-to-send incident alert payloads (plug directly into Slack / Telegram / Discord Webhook)",
+        "height": 180,
+        "width": 980,
+        "color": 5
+      },
+      "id": "note-overview",
+      "name": "Architecture Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        60
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "trigger-manual",
+      "name": "Manual Smoke Test",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "id": "trigger-schedule",
+      "name": "Every 5 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        200,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Synthetic & local-network endpoints so this smoke test runs safely\n// inside Docker Compose queue mode with zero external API keys.\nreturn [\n  {\n    json: {\n      service: 'n8n-primary-healthz',\n      url: 'http://n8n:5678/healthz',\n      expected_status: 200,\n      environment: 'self-hosted-docker'\n    }\n  },\n  {\n    json: {\n      service: 'demo-degraded-check',\n      url: 'http://n8n:5678/nonexistent-smoke-probe',\n      expected_status: 200,\n      environment: 'self-hosted-docker'\n    }\n  }\n];"
+      },
+      "id": "code-targets",
+      "name": "Define Target Endpoints",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 5000
+        }
+      },
+      "id": "http-probe",
+      "name": "HTTP Health Probe",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        680,
+        380
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const targets = $('Define Target Endpoints').all();\nconst responses = $input.all();\nconst checkedAt = new Date().toISOString();\n\nreturn responses.map((resp, idx) => {\n  const target = (targets[idx] && targets[idx].json) || {};\n  const statusCode = Number(resp.json.statusCode || 0);\n  const expected = Number(target.expected_status || 200);\n  const healthy = statusCode === expected;\n\n  return {\n    json: {\n      service: target.service || 'unknown-service',\n      url: target.url || '',\n      environment: target.environment || 'production',\n      status_code: statusCode,\n      expected_status: expected,\n      healthy,\n      severity: healthy ? 'INFO' : 'CRITICAL',\n      checked_at: checkedAt\n    }\n  };\n});"
+      },
+      "id": "code-normalize",
+      "name": "Normalize Health Telemetry",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        920,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-healthy",
+              "leftValue": "={{ $json.severity }}",
+              "rightValue": "INFO",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-healthy",
+      "name": "Route: Healthy vs Degraded",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1160,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const d = $json;\nreturn {\n  json: {\n    status: 'HEALTHY',\n    service: d.service,\n    status_code: d.status_code,\n    checked_at: d.checked_at,\n    summary: `OK: ${d.service} responded HTTP ${d.status_code}`,\n    alert_dispatched: false\n  }\n};"
+      },
+      "id": "code-healthy-log",
+      "name": "Record Healthy Heartbeat",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1420,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const d = $json;\nconst text = [\n  `[CRITICAL] Self-hosted endpoint degraded: ${d.service}`,\n  `URL: ${d.url}`,\n  `HTTP Status: ${d.status_code} (expected ${d.expected_status})`,\n  `Checked At: ${d.checked_at}`,\n  `Next Triage: docker compose ps && docker compose logs --tail 100 n8n`\n].join('\\n');\n\nreturn {\n  json: {\n    alert_ready: true,\n    severity: d.severity,\n    service: d.service,\n    webhook_payload: {\n      text,\n      channel: '#ops-alerts'\n    }\n  }\n};"
+      },
+      "id": "code-incident-payload",
+      "name": "Format Incident Alert Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1420,
+        480
+      ]
+    }
+  ],
+  "connections": {
+    "Manual Smoke Test": {
+      "main": [
+        [
+          {
+            "node": "Define Target Endpoints",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every 5 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Define Target Endpoints",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Define Target Endpoints": {
+      "main": [
+        [
+          {
+            "node": "HTTP Health Probe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Health Probe": {
+      "main": [
+        [
+          {
+            "node": "Normalize Health Telemetry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Health Telemetry": {
+      "main": [
+        [
+          {
+            "node": "Route: Healthy vs Degraded",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route: Healthy vs Degraded": {
+      "main": [
+        [
+          {
+            "node": "Record Healthy Heartbeat",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Incident Alert Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "tags": []
+}
